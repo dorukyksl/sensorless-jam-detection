@@ -5,7 +5,9 @@ by I. Westin, "Sensorless Control of a PMSM: Evaluation of Different Speed
 and Position Estimation Methods" (2016, diva2:1032918), which studies a
 battery chainsaw motor: Table 1.1 and the MATLAB script in Appendix A.
 Everything else (noise, ADC, controller tuning, inertia factor)
-is my own assumption and is marked as such.
+is my own assumption and is marked as such. The off-nominal conditions (hot
+motor, heavy chain, dead time) are off by default and are set in
+robustness.py.
 """
 
 from dataclasses import dataclass, field
@@ -49,9 +51,33 @@ class Setup:
     w_slip: float = 2.0          # load friction smoothing speed [rad/s]
     ripple_per_rev: float = 3.5  # load ripple cycles per mechanical revolution (assumption)
 
+    # What the real drive does and the software does not know. `motor` is the
+    # motor as the software knows it: the observers, the controller gains and
+    # the decoupling only ever use those values. With the defaults below the
+    # real motor and the known motor are the same.
+    R_factor: float = 1.0        # real stator resistance / known value
+    psi_factor: float = 1.0      # real PM flux / known value
+    gain_inertia_factor: float | None = None  # inertia factor the speed gains are made for,
+                                              # None means the real one (inertia_factor)
+    dead_time_s: float = 0.0     # inverter dead time [s], once per phase and PWM period
+    dead_time_i0_A: float = 1.0  # current scale of the dead time sign change [A] (assumption)
+
     @property
     def J(self) -> float:
+        """Real total inertia."""
         return self.motor.J_rotor * self.inertia_factor
+
+    @property
+    def J_gains(self) -> float:
+        """Inertia the speed controller gains are computed for."""
+        if self.gain_inertia_factor is None:
+            return self.J
+        return self.motor.J_rotor * self.gain_inertia_factor
+
+    @property
+    def dead_time_V(self) -> float:
+        """Mean voltage a phase loses to dead time, with PWM at the control rate."""
+        return self.motor.Vdc * self.dead_time_s * self.fs
 
     @property
     def Ts(self) -> float:
@@ -66,8 +92,10 @@ class Setup:
 # Index constants for the flat parameter vector handed to the jitted simulator.
 P_TS, P_NSUB, P_R, P_L, P_PSI, P_P, P_J, P_B, P_VDC, P_IMAX, \
     P_KPI, P_KII, P_KPW, P_KIW, P_WREF, P_NOISE, P_LSB, P_WSLIP, P_RIPN, \
-    P_IBRAKE, P_WOFF = range(21)
-N_PARAMS = 21
+    P_IBRAKE, P_WOFF, P_RPLANT, P_PSIPLANT, P_VDEAD, P_IDEAD = range(25)
+N_PARAMS = 25
+# P_R, P_L and P_PSI are the values the software knows. P_RPLANT and
+# P_PSIPLANT are the real motor.
 
 
 def controller_gains(s: Setup):
@@ -84,7 +112,7 @@ def controller_gains(s: Setup):
     kp_i = m.L * bwc
     ki_i = m.R / m.L
     wc = 2 * math.pi * s.speed_bw_hz
-    kp_w = s.J * wc / m.Kt
+    kp_w = s.J_gains * wc / m.Kt
     ki_w = kp_w * wc / 4.0
     return kp_i, ki_i, kp_w, ki_w
 
@@ -114,4 +142,8 @@ def param_vector(s: Setup, i_brake: float = 60.0, w_off_rpm: float = 1000.0) -> 
     v[P_RIPN] = s.ripple_per_rev
     v[P_IBRAKE] = i_brake
     v[P_WOFF] = w_off_rpm * math.pi / 30.0
+    v[P_RPLANT] = m.R * s.R_factor
+    v[P_PSIPLANT] = m.psi * s.psi_factor
+    v[P_VDEAD] = s.dead_time_V
+    v[P_IDEAD] = s.dead_time_i0_A
     return v

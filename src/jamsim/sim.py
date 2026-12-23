@@ -12,7 +12,10 @@ Timing per control period k (Ts = 1/fs):
      substeps, using the voltage computed one period earlier
 
 The inverter is an average model limited to the inscribed circle of the
-SVM hexagon, |v| <= Vdc/sqrt(3). No dead time and no switching ripple.
+SVM hexagon, |v| <= Vdc/sqrt(3), with no switching ripple. Dead time is off
+by default. When it is on, every phase loses Vdc * t_dead / T_pwm in the
+direction of its own current, and the observer still gets the commanded
+voltage. The sign of the current is smoothed with tanh(i / i0).
 
 Load torque acts like friction, T_L = T(t) * tanh(w / w_slip), so a large
 load stalls the rotor instead of driving it backwards. T(t) is the base
@@ -26,7 +29,8 @@ from numba import njit
 
 from .params import (P_TS, P_NSUB, P_R, P_L, P_PSI, P_P, P_J, P_B, P_VDC,
                      P_IMAX, P_KPI, P_KII, P_KPW, P_KIW, P_WREF, P_NOISE,
-                     P_LSB, P_WSLIP, P_RIPN, P_IBRAKE, P_WOFF)
+                     P_LSB, P_WSLIP, P_RIPN, P_IBRAKE, P_WOFF, P_RPLANT,
+                     P_PSIPLANT, P_VDEAD, P_IDEAD)
 from .observers import (mras_init, mras_step, emf_init, emf_step, park,
                         wrap_angle, MRAS_NSTATE, EMF_NSTATE)
 from .detector import det_init, det_step, D_NMAX
@@ -57,6 +61,15 @@ def _deriv(ia, ib, wm, thm, va, vb, tload, tripple, R, L, psi, p, J, B,
 
 
 @njit(cache=True)
+def _dead_time_error(ia, ib, vdead, idead):
+    """Voltage lost to dead time, in alpha-beta coordinates."""
+    ea = vdead * math.tanh(ia / idead)
+    eb = vdead * math.tanh((-0.5 * ia + 0.5 * SQRT3 * ib) / idead)
+    ec = vdead * math.tanh((-0.5 * ia - 0.5 * SQRT3 * ib) / idead)
+    return (2.0 * ea - eb - ec) / 3.0, (eb - ec) / SQRT3
+
+
+@njit(cache=True)
 def _adc(x, lsb, noise):
     y = x + noise * np.random.standard_normal()
     return lsb * math.floor(y / lsb + 0.5)
@@ -71,7 +84,8 @@ def simulate(P, obs_type, obs_p, tbase, tripple, seed, det_n, det_ath,
     dtheta is the electrical angle error theta - theta_hat in rad. fired_k is
     the first period the detector fired (-1 if never). With brake=True the
     controller switches to braking at that period. obs_in (n x 4) holds the
-    observer inputs ia, ib, ua, ub of every period, for the C test vectors.
+    observer inputs ia, ib, ua, ub of every period, for the C test vectors
+    (ua, ub is the commanded voltage, so dead time does not show up in it).
     """
     np.random.seed(seed)
     Ts = P[P_TS]
@@ -93,7 +107,11 @@ def simulate(P, obs_type, obs_p, tbase, tripple, seed, det_n, det_ath,
     lsb = P[P_LSB]
     wslip = P[P_WSLIP]
     ripn = P[P_RIPN]
-    kt = 1.5 * p * psi
+    Rm = P[P_RPLANT]       # real motor, R and psi are what the software knows
+    psim = P[P_PSIPLANT]
+    vdead = P[P_VDEAD]
+    idead = P[P_IDEAD]
+    kt = 1.5 * p * psim
 
     n = tbase.shape[0] - 1
     out_w = np.zeros(n)
@@ -111,7 +129,7 @@ def simulate(P, obs_type, obs_p, tbase, tripple, seed, det_n, det_ath,
     ib = iq0
     we = p * wm
     vd0 = -we * L * iq0
-    vq0 = R * iq0 + we * psi
+    vq0 = Rm * iq0 + we * psim
     thv = -0.5 * we * Ts
     ua = vd0 * math.cos(thv) - vq0 * math.sin(thv)   # applied during last period
     ub = vd0 * math.sin(thv) + vq0 * math.cos(thv)
@@ -121,7 +139,7 @@ def simulate(P, obs_type, obs_p, tbase, tripple, seed, det_n, det_ath,
 
     int_w = iq0
     int_d = 0.0
-    int_q = R * iq0
+    int_q = Rm * iq0 + we * (psim - psi)
 
     xm = np.zeros(MRAS_NSTATE)
     xe = np.zeros(EMF_NSTATE)
@@ -219,13 +237,17 @@ def simulate(P, obs_type, obs_p, tbase, tripple, seed, det_n, det_ath,
             rpm_ = rp0 + 0.5 * dr_l
             tl1 = tl0 + dt_l
             rp1 = rp0 + dr_l
-            k1a, k1b, k1w, k1t = _deriv(ia, ib, wm, thm, va, vb, tl0, rp0, R, L, psi, p, J, B, wslip, ripn)
+            if vdead > 0.0:
+                ea, eb = _dead_time_error(ia, ib, vdead, idead)
+                va = ua_next - ea
+                vb = ub_next - eb
+            k1a, k1b, k1w, k1t = _deriv(ia, ib, wm, thm, va, vb, tl0, rp0, Rm, L, psim, p, J, B, wslip, ripn)
             k2a, k2b, k2w, k2t = _deriv(ia + 0.5 * h * k1a, ib + 0.5 * h * k1b, wm + 0.5 * h * k1w,
-                                        thm + 0.5 * h * k1t, va, vb, tlm, rpm_, R, L, psi, p, J, B, wslip, ripn)
+                                        thm + 0.5 * h * k1t, va, vb, tlm, rpm_, Rm, L, psim, p, J, B, wslip, ripn)
             k3a, k3b, k3w, k3t = _deriv(ia + 0.5 * h * k2a, ib + 0.5 * h * k2b, wm + 0.5 * h * k2w,
-                                        thm + 0.5 * h * k2t, va, vb, tlm, rpm_, R, L, psi, p, J, B, wslip, ripn)
+                                        thm + 0.5 * h * k2t, va, vb, tlm, rpm_, Rm, L, psim, p, J, B, wslip, ripn)
             k4a, k4b, k4w, k4t = _deriv(ia + h * k3a, ib + h * k3b, wm + h * k3w,
-                                        thm + h * k3t, va, vb, tl1, rp1, R, L, psi, p, J, B, wslip, ripn)
+                                        thm + h * k3t, va, vb, tl1, rp1, Rm, L, psim, p, J, B, wslip, ripn)
             ia += h / 6.0 * (k1a + 2 * k2a + 2 * k3a + k4a)
             ib += h / 6.0 * (k1b + 2 * k2b + 2 * k3b + k4b)
             wm += h / 6.0 * (k1w + 2 * k2w + 2 * k3w + k4w)
@@ -233,8 +255,8 @@ def simulate(P, obs_type, obs_p, tbase, tripple, seed, det_n, det_ath,
         # thm is left unwrapped: the ripple term uses a non-integer
         # cycles-per-revolution factor and float64 keeps plenty of resolution
 
-        ua = va
-        ub = vb
+        ua = ua_next      # the observer sees the command, not what dead time left of it
+        ub = ub_next
         ua_next = vd * c - vq * s
         ub_next = vd * s + vq * c
 

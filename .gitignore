@@ -9,3 +9,5 @@ c/build/
 c/build-m4/
 results/benchmark_quick.json
 results/summary_quick.md
+results/robustness_quick.json
+results/robustness_quick.md

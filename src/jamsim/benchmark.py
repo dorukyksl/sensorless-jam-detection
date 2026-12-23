@@ -101,22 +101,25 @@ def first_fire(wh, n, Ts, a_th, w_en, start):
     return int(idx[0]) if idx.size else -1
 
 
+def judge(ev, w, k, fs, w_floor):
+    """Row for one event with the detector firing at sample k (-1: never):
+    (kind, severity, detected, latency_ms, false_before)."""
+    if ev.kind == "jam":
+        below = np.flatnonzero((w < w_floor) & (np.arange(w.size) >= ev.k_on))
+        deadline = int(below[0]) if below.size else w.size
+    else:
+        deadline = ev.k_on + int((ev.shape_ms + 5.0) * 1e-3 * fs)
+    early = 0 <= k < ev.k_on
+    hit = (k >= ev.k_on) and (k < deadline)
+    lat = (k - ev.k_on) / fs * 1e3 if hit else math.nan
+    return ev.kind, ev.severity, hit, lat, early
+
+
 def score_events(events, n, Ts, a_th, w_en, fs, w_floor):
-    """Per event: (kind, severity, detected, latency_ms, false_before)."""
-    rows = []
+    """One judge() row per event."""
     skip = int(0.05 * fs)
-    for ev, w, wh in events:
-        k = first_fire(wh, n, Ts, a_th, w_en, skip)
-        if ev.kind == "jam":
-            below = np.flatnonzero((w < w_floor) & (np.arange(w.size) >= ev.k_on))
-            deadline = int(below[0]) if below.size else w.size
-        else:
-            deadline = ev.k_on + int((ev.shape_ms + 5.0) * 1e-3 * fs)
-        early = 0 <= k < ev.k_on
-        hit = (k >= ev.k_on) and (k < deadline)
-        lat = (k - ev.k_on) / fs * 1e3 if hit else math.nan
-        rows.append((ev.kind, ev.severity, hit, lat, early))
-    return rows
+    return [judge(ev, w, first_fire(wh, n, Ts, a_th, w_en, skip), fs, w_floor)
+            for ev, w, wh in events]
 
 
 def count_false(runs, n, Ts, a_th, w_en, fs):
