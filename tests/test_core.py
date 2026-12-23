@@ -113,7 +113,7 @@ def test_c_vectors_match_current_python_code():
     # between platforms and the difference grows once the jammed rotor stalls.
     import export_vectors
     files = sorted((ROOT / "c" / "vectors").glob("*.csv"))
-    assert len(files) == 4
+    assert len(files) == 6
     s = Setup(fs=export_vectors.FS)
     m = s.motor
     for f in files:

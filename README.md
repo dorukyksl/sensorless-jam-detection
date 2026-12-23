@@ -16,8 +16,10 @@ sensorless observers (the MRAS from the thesis and a back EMF observer with a
 PLL) and a detector that looks at the mean deceleration over a short window.
 The observers and the detector are also written in C with float32. The C code
 is checked sample by sample against the Python version, built for a Cortex-M4F
-and run on QEMU to count instructions. GitHub Actions runs all of it. A two
-page summary of the results is in
+and run on QEMU to count instructions. GitHub Actions runs all of it. I later
+tested the same detector on a hot motor, with a heavier chain and with inverter
+dead time, see [Harder conditions](#harder-conditions). A two page summary of
+the first version, without those runs, is in
 [docs/technical_note.pdf](docs/technical_note.pdf).
 
 ![A 3 Nm jam: speed estimates and the windowed deceleration the detector sees](results/figures/jam_example.png)
@@ -58,8 +60,9 @@ and above. Median latency was 2.0 to 2.6 ms and the 95th percentile 3.9 to
 The sensorless observers were only a little slower than an ideal speed sensor:
 the MRAS by 0.05 to 0.1 ms in median latency, the back EMF observer with PLL
 by 0.4 to 0.6 ms. Keep in mind that both observers here know R, L and the flux
-exactly and start converged. Sampling at 10, 15 or 20 kHz made little
-difference once the observer bandwidth and the window were tuned for each rate.
+exactly and start converged. The hot motor runs below drop that assumption for
+R and the flux. Sampling at 10, 15 or 20 kHz made little difference once the
+observer bandwidth and the window were tuned for each rate.
 
 On a Cortex-M4F the observer and the detector together take 340 to 364
 instructions per control period, roughly 480 to 540 cycles. A 100 MHz core
@@ -103,7 +106,8 @@ through zero under the 1 Nm load (see `scripts/check_appendix_a.py`).
 Currents are sampled at the start of each period and the new voltage is
 applied one period later, so the inverse Park transform uses
 θ̂ + 1.5·ω̂·Ts. The inverter is an average model limited to the circle inside
-the SVM hexagon (30/√3 V), with no dead time and no switching ripple. Phase
+the SVM hexagon (30/√3 V), with no switching ripple and, unless stated, no dead
+time. Phase
 currents a and b get 0.2 A of noise (1σ) and go through a 12 bit ADC over
 ±80 A. Both of those numbers are my own guesses. The plant is integrated with
 RK4, using 8 substeps per control period.
@@ -223,6 +227,96 @@ axis using the MRAS angle, and goes to zero current below 1000 rpm, where the
 angle estimate is no longer reliable. Without detection the speed loop drives
 the chain straight back into the cut.*
 
+## Harder conditions
+
+The results above are for a cold motor, a bare rotor and an ideal inverter.
+Here I change the simulated hardware and tell the software nothing about it:
+the observers, the controller gains and the detector still assume the nominal
+drive. All runs are at 15 kHz with the same loads, seeds and scoring.
+
+| condition | value | where it comes from |
+|---|---|---|
+| hot winding | R +50 % | about 127 K for copper; the thesis allows for +55 % |
+| hot magnets | flux -10 % | -0.12 %/K for sintered NdFeB (Arnold Magnetic catalogue, N42SH), and my assumption that the magnets warm up by about 80 K |
+| heavier chain | 2 and 4 times the inertia | my assumption, see below |
+| dead time | 0.1, 0.4 and 1 µs | TI's 36 V, 1 kW power tool reference design uses 0.1 µs (TIDUDE5) and 0.4 µs is the longest setting of its gate driver (DRV8323); 1 µs is my own upper bound |
+
+I estimate that 45 links of 3/8" low profile chain weigh about 0.14 kg and run
+at a radius of 18 mm on a 6 tooth sprocket. Without gearing that alone brings
+the total to about 2.5 times the bare rotor, so a real saw is probably closer
+to my "heavier chain" rows than to the nominal one.
+
+![Jams caught per condition, with the nominal setting and with one setting for all conditions](results/figures/robustness.png)
+
+*40 jams per cell. The two panels on the left use the setting tuned on the
+nominal motor, unchanged. The two on the right use one setting tuned over all
+these conditions.*
+
+**With the nominal setting**, higher resistance and dead time changed nothing
+that matters: every jam was caught and there were no false alarms. Even 1 µs
+only takes 0.45 V per phase, against 14.8 V of back EMF at rated speed. The
+hot motor also caught every jam, but it gave false alarms in 1 (MRAS) and 3
+(EMF + PLL) of 40 runs. That comes from the weaker magnets. They leave 1.30 Nm
+at rated speed, and all these alarms are hard entries into cuts of 1.30 to
+1.42 Nm, at or above what this motor can hold.
+
+A heavier chain is what breaks it. At twice the inertia the MRAS version misses
+all 2 Nm jams, and at four times it misses everything up to 3 Nm. The ideal
+speed sensor misses the same ones, so this is not an observer problem. The same
+jam slows a rotor with four times the inertia four times more slowly, and the
+threshold does not know that.
+
+![The same 2 Nm jam with three inertias, seen through both windows](results/figures/robustness_inertia.png)
+
+**One setting for all conditions** fixes most of it. I took the largest
+deceleration on set A over all conditions for the threshold, allowed windows up
+to 16 ms (the longest that fits the ring buffer in the C code) and picked the
+bandwidth and window on set T. That gives 16 ms and 5.6 krad/s² for the MRAS
+and 6.1 krad/s² for the EMF observer. The C code does not change, only the
+window and the threshold do.
+
+| condition | nominal setting: runs with a false alarm | jams caught within 20 ms | one setting: runs with a false alarm | jams caught within 20 ms | median and p95 latency [ms] |
+|---|---|---|---|---|---|
+| nominal | 0, 0 | 200, 200 | 0, 0 | 200, 200 | 2.4 and 4.8, 2.9 and 5.6 |
+| hot motor | 1, 3 | 200, 200 | 1, 1 | 200, 200 | 2.3 and 4.2, 2.8 and 4.9 |
+| dead time 1 µs | 0, 0 | 200, 200 | 0, 0 | 200, 200 | 2.4 and 4.9, 2.9 and 5.6 |
+| 2x inertia | 0, 0 | 160, 170 | 0, 0 | 200, 200 | 3.9 and 8.7, 4.4 and 9.9 |
+| 4x inertia | 0, 0 | 80, 120 | 0, 0 | 182, 168 | 6.6 and 16.1, 7.1 and 12.1 |
+| hot, 2x inertia, 1 µs | 0, 0 | 160, 199 | 0, 0 | 200, 200 | 3.5 and 7.5, 4.2 and 8.4 |
+| hot, 4x inertia, 1 µs | 0, 0 | 83, 124 | 0, 0 | 200, 200 | 6.5 and 14.7, 7.3 and 16.1 |
+
+*Each cell is MRAS, then EMF + PLL. 40 runs of normal cutting and 200 jams.*
+
+What it does not fix is the 2 Nm jam on a cold motor with four times the
+inertia: 22 of 40 with the MRAS and 8 of 40 with the EMF observer. That jam
+slows the rotor at about 4.6 krad/s². A hot motor with a bare rotor slows down
+at about 5 krad/s² in a cut that is too heavy for it. No threshold on
+deceleration alone can tell the two apart. (With everything combined the 2 Nm
+jam is caught, because the hot motor is weaker and gives in faster.) Short
+snags also get harder to see on a heavy rotor. At four times the inertia the
+one setting catches 114 (MRAS) and 102 (EMF + PLL) of the 160 snags of 2 Nm and
+above.
+
+**The current limit rule** was my second attempt. It only counts deceleration
+while the speed controller has been asking for the full 60 A during the whole
+window. On a heavy chain it is faster and sees more snags, but on a cold motor
+with four times the inertia it catches none of the 2 Nm jams within 20 ms, so
+it does not solve the hard case either.
+
+When the software does know the inertia, so the speed gains and the detector
+are both tuned for it, all 200 jams are caught again at two and four times the
+inertia, with a median of 2.2 to 2.8 ms. What is missing is the inertia, not a
+better observer.
+
+The one setting was tuned on the same conditions it is tested on, with other
+loads, so a condition outside this list could still surprise it. The scoring
+rule accepts a jam until the rotor is down to 20 % of rated speed. That can
+take more than 100 ms with a heavy chain, so in this section I only count
+detections within 20 ms. I added that limit after seeing late detections on
+the tuning set and before scoring the held out sets. Every condition, the
+retuned settings and the late detections are in
+[results/robustness.md](results/robustness.md).
+
 ## C implementation
 
 The code that would run on the controller is in `c/src`: `jd_mras.c`,
@@ -235,11 +329,12 @@ root is the FPU instruction. The library builds with `-Wall -Wextra -Wpedantic
 is computed off target and passed in, as a config generator would do.
 
 `scripts/export_vectors.py` saves closed loop runs of the Python reference (a
-3 Nm jam and a 1.2 Nm hard step, for both observers) with every sampled
-current, every applied voltage and the reference outputs.
+3 Nm jam, a 1.2 Nm hard step, and the same jam on a hot motor with four times
+the inertia and 1 µs of dead time, for both observers) with every sampled
+current, every commanded voltage and the reference outputs.
 `c/test/test_vectors.c` feeds the same inputs to the C code. The largest angle
 difference is 1.0e-5 rad and the largest speed difference 0.006 rad/s, against
-6231 rad/s electrical, and the detector fires on the same sample in all four
+6231 rad/s electrical, and the detector fires on the same sample in all six
 files. A pytest test replays the stored inputs through the Python code, so the
 stored outputs cannot drift away from it.
 
@@ -276,13 +371,20 @@ nine tuned configurations did trip once on held out data. I also expected the
 detection rate to improve gradually with the window length, but with these
 loads it stays flat from 0.5 to 2 ms and jumps at 4 ms.
 
-Several things are not modelled at all: dead time and PWM ripple, battery sag
-and the limit on regenerative current while braking, stator resistance rising
-with temperature (the thesis allows for +55 %), startup, low speed, trigger
-release, and real load torque recordings. Only the rotor inertia is known.
-Chain and sprocket inertia would lower every deceleration and move every
-threshold. The snag is a torque pulse on the rotor and not a model of
-kickback, which also involves the saw body rotating towards the user.
+The setting tuned on the bare rotor does not carry over to a heavier chain. One
+setting for all conditions repairs most of that, but at four times the inertia
+it still misses 45 % (MRAS) and 80 % (EMF + PLL) of the 2 Nm jams, and combining
+the deceleration with the current limit did not help there. A hot motor can also
+trip the detector in a cut that is too heavy for it. Whether that is a false
+alarm or a fair warning is a design question, and I counted it as a false
+alarm.
+
+Several things are not modelled at all: PWM ripple, battery sag and the limit
+on regenerative current while braking, startup, low speed, trigger release, and
+real load torque recordings. The dead time model is an average voltage loss
+with the PWM at the control rate, and the inductance is still known exactly.
+The snag is a torque pulse on the rotor and not a model of kickback, which also
+involves the saw body rotating towards the user.
 
 ## Reproduce
 
@@ -292,7 +394,8 @@ PYTHON=.venv/bin/python ./run_all.sh
 ```
 
 `run_all.sh` runs the Python tests, regenerates the C test vectors, builds and
-runs the C tests, runs the benchmark (about a minute on 8 cores), draws the
+runs the C tests, runs the benchmark (about a minute on 8 cores) and the harder
+conditions (`scripts/run_robustness.py`, two to four minutes), draws the
 figures and runs the Cortex-M4 count. You need cmake and a C compiler, and for
 the last step arm-none-eabi-gcc and qemu-system-arm. CI runs the same steps on
 Ubuntu (`.github/workflows/ci.yml`).
@@ -313,11 +416,11 @@ and the window so that normal cutting does not trip it.
 
 ## Next
 
-Next I want to add an extended Kalman filter as a third observer, with the
-same C port and instruction count, and rerun everything with stator resistance
-+50 %, two and four times the inertia, and dead time. I would also like to try
-combining the deceleration rule with the speed controller sitting at its
-current limit.
+The harder conditions point to the inertia. I want to estimate it while the
+chain runs up to speed, scale the threshold and the speed gains with it, and
+see how accurate that estimate has to be. After that I want to add an extended
+Kalman filter as a third observer, with the same C port and instruction count,
+and to model battery sag and the braking current limit.
 
 ## License
 

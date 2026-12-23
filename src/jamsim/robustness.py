@@ -87,11 +87,11 @@ CONDITIONS = (
     Condition("j4", "4x inertia", _heavy(4.0)),
     Condition("j2_known", "2x inertia, speed gains adapted", dict(inertia_factor=2.0), blind=False),
     Condition("j4_known", "4x inertia, speed gains adapted", dict(inertia_factor=4.0), blind=False),
-    Condition("dt100", "dead time 0.1 us", dict(dead_time_s=DEAD_TIMES[0])),
-    Condition("dt400", "dead time 0.4 us", dict(dead_time_s=DEAD_TIMES[1])),
-    Condition("dt1000", "dead time 1 us", dict(dead_time_s=DEAD_TIMES[2])),
-    Condition("all_j2", "hot, 2x inertia, 1 us", dict(_HOT, **_heavy(2.0), dead_time_s=DEAD_TIMES[2])),
-    Condition("all_j4", "hot, 4x inertia, 1 us", dict(_HOT, **_heavy(4.0), dead_time_s=DEAD_TIMES[2])),
+    Condition("dt100", "dead time 0.1 µs", dict(dead_time_s=DEAD_TIMES[0])),
+    Condition("dt400", "dead time 0.4 µs", dict(dead_time_s=DEAD_TIMES[1])),
+    Condition("dt1000", "dead time 1 µs", dict(dead_time_s=DEAD_TIMES[2])),
+    Condition("all_j2", "hot, 2x inertia, 1 µs", dict(_HOT, **_heavy(2.0), dead_time_s=DEAD_TIMES[2])),
+    Condition("all_j4", "hot, 4x inertia, 1 µs", dict(_HOT, **_heavy(4.0), dead_time_s=DEAD_TIMES[2])),
 )
 BY_KEY = {c.key: c for c in CONDITIONS}
 

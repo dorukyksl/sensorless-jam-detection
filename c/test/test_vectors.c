@@ -266,6 +266,9 @@ static void test_mras_jam(void) { run_file("mras_jam.csv"); }
 static void test_mras_step(void) { run_file("mras_step.csv"); }
 static void test_emf_jam(void) { run_file("emf_jam.csv"); }
 static void test_emf_step(void) { run_file("emf_step.csv"); }
+/* hot motor, 4x inertia, 1 us dead time, none of it known to the observer */
+static void test_mras_hard(void) { run_file("mras_hard.csv"); }
+static void test_emf_hard(void) { run_file("emf_hard.csv"); }
 
 int main(void)
 {
@@ -277,5 +280,7 @@ int main(void)
     RUN(test_mras_step);
     RUN(test_emf_jam);
     RUN(test_emf_step);
+    RUN(test_mras_hard);
+    RUN(test_emf_hard);
     return TEST_EXIT();
 }

@@ -17,6 +17,8 @@ jobs:
         run: pytest -q
       - name: Benchmark smoke run
         run: python scripts/run_benchmark.py --quick
+      - name: Robustness smoke run
+        run: python scripts/run_robustness.py --quick
 
   c-host:
     runs-on: ubuntu-24.04

@@ -1,5 +1,5 @@
 """Figures for the README and the note. Reads results/benchmark.json and
-re-simulates the few runs it plots.
+results/robustness.json and re-simulates the few runs it plots.
 
     python scripts/make_figures.py
 """
@@ -24,6 +24,7 @@ from jamsim.benchmark import (Protocol, observer_params, run_normal, run_events,
                               FLOOR, summarise)
 from jamsim.detector import window_decel                                     # noqa: E402
 from jamsim.loads import event_run                                           # noqa: E402
+from jamsim import robustness as rb                                          # noqa: E402
 
 FIG = ROOT / "results" / "figures"
 COLORS = {OBS_IDEAL: "#6b6b6b", OBS_MRAS: "#2563eb", OBS_EMF: "#d97706"}
@@ -172,6 +173,68 @@ def fig_brake(res):
     plt.close(fig)
 
 
+def fig_robustness(rob):
+    """Jams caught within 20 ms per condition and severity, before and after fix 1."""
+    rows = [c for c in rb.CONDITIONS if c.blind]
+    got = {(r["setting"], r["observer"], r["condition"]): r["jams_by_level"] for r in rob["results"]}
+    panels = [(s, title, OBS_NAMES[k]) for s, title in (("frozen", "nominal setting"), ("pooled", "one setting for all"))
+              for k in (OBS_MRAS, OBS_EMF)]
+    cmap = matplotlib.colors.LinearSegmentedColormap.from_list(
+        "blues", ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac"])
+    fig, axes = plt.subplots(1, 4, figsize=(7.2, 3.3), sharey=True)
+    for ax, (setting, title, obs) in zip(axes, panels):
+        cells = [[got[setting, obs, c.key][f"{lv:g}"] for lv in rb.JAM_LEVELS] for c in rows]
+        n = cells[0][0]["n"]
+        z = np.array([[s["detected"] - s["late"] for s in row] for row in cells])
+        ax.pcolormesh(np.arange(6), np.arange(len(rows) + 1), z, cmap=cmap, vmin=0, vmax=n,
+                      edgecolors="white", linewidth=1.5)
+        for (i, j), v in np.ndenumerate(z):
+            ax.text(j + 0.5, i + 0.5, str(v), ha="center", va="center", fontsize=6.5,
+                    color="white" if v > 0.5 * n else "#222222")
+        ax.set_xticks(np.arange(5) + 0.5, [f"{lv:g}" for lv in rb.JAM_LEVELS], fontsize=7)
+        ax.set_title(f"{title}\n{obs}", fontsize=8)
+        ax.set_xlabel("jam torque [Nm]", fontsize=7)
+        ax.tick_params(length=0)
+        ax.grid(False)
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+    axes[0].set_yticks(np.arange(len(rows)) + 0.5, [c.label for c in rows], fontsize=7)
+    axes[0].invert_yaxis()
+    fig.suptitle(f"Jams caught within {rb.LATE_MS:.0f} ms, out of {n} (15 kHz, evaluation set)", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(FIG / "robustness.png")
+    plt.close(fig)
+
+
+def fig_inertia(rob):
+    """The same 2 Nm jam with three rotor inertias, seen through both windows."""
+    shades = {"nominal": "#84b9f3", "j2": "#257de0", "j4": "#0f4a96"}
+    names = {"nominal": "bare rotor", "j2": "2x inertia", "j4": "4x inertia"}
+    rules = {r["setting"]: r["rule"] for r in rob["results"] if r["observer"] == OBS_NAMES[OBS_MRAS]
+             and r["condition"] == "nominal" and r["setting"] in ("frozen", "pooled")}
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.7), sharey=True)
+    for ax, (setting, title) in zip(axes, (("frozen", "nominal setting"), ("pooled", "one setting for all"))):
+        rule = rules[setting]
+        for key, color in shades.items():
+            ev, _, wh, _ = next(rb.event_runs(rb.BY_KEY[key], OBS_MRAS, rule["bw"], rb.SEED_T, 1))
+            t = (np.arange(wh.size) - ev.k_on) / FS * 1e3
+            a = window_decel(wh, rule["n"], 1 / FS) / 1e3
+            ax.plot(t, a, color=color, lw=1.4)
+            k = ev.k_on + int(20e-3 * FS)
+            ax.text(30.4, a[k:k + 150].mean(), names[key], fontsize=7, color="#333333", va="center")
+        ax.axhline(rule["a_th"] / 1e3, color="#111111", lw=0.9, ls=":")
+        ax.text(-4.8, rule["a_th"] / 1e3 + 0.5, "threshold", fontsize=7, color="#333333")
+        ax.set_title(f"{title}: {rule['window_ms']:g} ms window, {rule['a_th'] / 1e3:.1f} krad/s$^2$", fontsize=8)
+        ax.set_xlabel("time from start of torque rise [ms]")
+        ax.set_xlim(-5, 30)
+        ax.set_ylim(-4, 25)
+    axes[0].set_ylabel("window deceleration\n[krad/s$^2$]")
+    fig.suptitle(f"The same 2 Nm jam (from a {ev.level:.2f} Nm cut) on a heavier chain, MRAS speed estimate", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(FIG / "robustness_inertia.png")
+    plt.close(fig)
+
+
 def main():
     FIG.mkdir(parents=True, exist_ok=True)
     res = load_results()
@@ -179,6 +242,9 @@ def main():
     fig_jam_example(res)
     fig_brake(res)
     fig_window(res)
+    rob = json.loads((ROOT / "results" / "robustness.json").read_text())
+    fig_robustness(rob)
+    fig_inertia(rob)
     print("figures in", FIG.relative_to(ROOT))
 
 

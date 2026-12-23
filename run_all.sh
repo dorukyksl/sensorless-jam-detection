@@ -14,5 +14,6 @@ cmake -S c -B c/build -DCMAKE_BUILD_TYPE=Release > /dev/null
 cmake --build c/build -j > /dev/null
 ctest --test-dir c/build --output-on-failure
 "$PY" scripts/run_benchmark.py
+"$PY" scripts/run_robustness.py
 "$PY" scripts/make_figures.py
 "$PY" scripts/count_instructions.py
