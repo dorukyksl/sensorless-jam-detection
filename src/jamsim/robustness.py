@@ -193,17 +193,15 @@ def available_torque(cond):
 
 
 def false_alarms(cond, kind, bw, rules, proto):
-    """Per rule: (runs with an alarm, those where the load at the first alarm
-    was more than the motor can hold)."""
-    count = [[0, 0] for _ in rules]
-    limit = available_torque(cond)
+    """Per rule, for the first alarm of every run that has one: the largest
+    load in the 50 ms after it, which is the level of the cut [Nm]."""
+    loads = [[] for _ in rules]
     for tb, _, wh, iq_ref in normal_runs(cond, kind, bw, SEED_B, proto):
-        for r, c in zip(rules, count):
+        for r, out in zip(rules, loads):
             k = r.first_fire(wh, iq_ref)
             if k >= 0:
-                c[0] += 1
-                c[1] += bool(tb[k] > limit)
-    return count
+                out.append(float(tb[k:k + int(0.05 * FS)].max()))
+    return loads
 
 
 def summarise_events(rows):

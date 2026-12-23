@@ -241,10 +241,12 @@ drive. All runs are at 15 kHz with the same loads, seeds and scoring.
 | heavier chain | 2 and 4 times the inertia | my assumption, see below |
 | dead time | 0.1, 0.4 and 1 µs | TI's 36 V, 1 kW power tool reference design uses 0.1 µs (TIDUDE5) and 0.4 µs is the longest setting of its gate driver (DRV8323); 1 µs is my own upper bound |
 
-I estimate that 45 links of 3/8" low profile chain weigh about 0.14 kg and run
+As a rough check, 45 links of 3/8" low profile chain weigh about 0.14 kg and run
 at a radius of 18 mm on a 6 tooth sprocket. Without gearing that alone brings
-the total to about 2.5 times the bare rotor, so a real saw is probably closer
-to my "heavier chain" rows than to the nominal one.
+the total to about 2.5 times the bare rotor. The chain mass comes from a single
+shop listing (0.38 lb for 56 links) and I have not weighed one, but if it is
+about right, a real saw is closer to my "heavier chain" rows than to the
+nominal one.
 
 ![Jams caught per condition, with the nominal setting and with one setting for all conditions](results/figures/robustness.png)
 
@@ -257,8 +259,8 @@ that matters: every jam was caught and there were no false alarms. Even 1 µs
 only takes 0.45 V per phase, against 14.8 V of back EMF at rated speed. The
 hot motor also caught every jam, but it gave false alarms in 1 (MRAS) and 3
 (EMF + PLL) of 40 runs. That comes from the weaker magnets. They leave 1.30 Nm
-at rated speed, and all these alarms are hard entries into cuts of 1.30 to
-1.42 Nm, at or above what this motor can hold.
+at rated speed, and all these alarms come from cuts of 1.30 to 1.42 Nm, right
+at that limit or above it.
 
 A heavier chain is what breaks it. At twice the inertia the MRAS version misses
 all 2 Nm jams, and at four times it misses everything up to 3 Nm. The ideal
@@ -287,6 +289,10 @@ window and the threshold do.
 
 *Each cell is MRAS, then EMF + PLL. 40 runs of normal cutting and 200 jams.*
 
+The price is time. For the 2 Nm jams alone, the median goes from 3.9 to 4.6 ms
+on the nominal motor (MRAS), and it is 8.5 ms at twice and 15.9 ms at four times
+the inertia.
+
 What it does not fix is the 2 Nm jam on a cold motor with four times the
 inertia: 22 of 40 with the MRAS and 8 of 40 with the EMF observer. That jam
 slows the rotor at about 4.6 krad/s². A hot motor with a bare rotor slows down
@@ -313,8 +319,10 @@ loads, so a condition outside this list could still surprise it. The scoring
 rule accepts a jam until the rotor is down to 20 % of rated speed. That can
 take more than 100 ms with a heavy chain, so in this section I only count
 detections within 20 ms. I added that limit after seeing late detections on
-the tuning set and before scoring the held out sets. Every condition, the
-retuned settings and the late detections are in
+the tuning set and before scoring the held out sets. The tuning itself still
+counts late detections, which is why some of the settings retuned for a heavy
+chain look worse than the one setting. Every condition, the retuned settings
+and the latency per severity are in
 [results/robustness.md](results/robustness.md).
 
 ## C implementation
@@ -375,7 +383,7 @@ The setting tuned on the bare rotor does not carry over to a heavier chain. One
 setting for all conditions repairs most of that, but at four times the inertia
 it still misses 45 % (MRAS) and 80 % (EMF + PLL) of the 2 Nm jams, and combining
 the deceleration with the current limit did not help there. A hot motor can also
-trip the detector in a cut that is too heavy for it. Whether that is a false
+trip the detector in a cut at or above what it can still hold. Whether that is a false
 alarm or a fair warning is a design question, and I counted it as a false
 alarm.
 

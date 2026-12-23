@@ -105,9 +105,10 @@ def evaluate(ex, chosen, proto):
     results = []
     out = ex.map(job_be, [(x, [r for _, r in named], proto) for x, named in jobs.items()])
     for ((key, kind, _), named), (alarms, rows) in zip(jobs.items(), out):
-        for (name, rule), (n_false, n_over), rr in zip(named, alarms, rows):
+        for (name, rule), alarm_loads, rr in zip(named, alarms, rows):
             results.append(dict(condition=key, observer=OBS_NAMES[kind], setting=name, rule=asdict(rule),
-                                false_alarm_runs=n_false, false_alarm_overload=n_over,
+                                false_alarm_runs=len(alarm_loads), false_alarm_loads_Nm=alarm_loads,
+                                holds_Nm=rb.available_torque(rb.BY_KEY[key]),
                                 normal_runs=proto.n_normal, normal_seconds=proto.n_normal * proto.normal_s,
                                 **rb.summarise_events(rr)))
     order = {c.key: i for i, c in enumerate(rb.CONDITIONS)}
@@ -153,14 +154,31 @@ def table(results, setting, conditions):
             continue
         j = r["jams"]
         fa = f"{r['false_alarm_runs']}/{r['normal_runs']}"
-        if r["false_alarm_overload"]:
-            fa += f" ({r['false_alarm_overload']} overload)"
+        if r["false_alarm_runs"]:
+            fa += " (" + ", ".join(f"{x:.2f}" for x in sorted(r["false_alarm_loads_Nm"])) + " Nm)"
         snag = [s for x, s in r["snags_by_level"].items() if float(x) >= 2]
         rule = f"{rule_text(r['rule'])} | " if setting == "retuned" else ""
         lines.append(f"| {rb.BY_KEY[r['condition']].label} | {r['observer']} | {rule}{fa} | {j['detected']}/{j['n']} | "
                      + " | ".join(level_cell(r["jams_by_level"][x]) for x in lv)
                      + f" | {ms(j['median_ms'])}, {ms(j['p95_ms'])} | "
                      f"{sum(s['detected'] for s in snag)}/{sum(s['n'] for s in snag)} |")
+    return lines
+
+
+def latency_table(results):
+    """Median and p95 latency per severity, nominal setting against one setting for all."""
+    lv = [f"{x:g}" for x in rb.JAM_LEVELS]
+    lines = ["| condition | speed source | setting | " + " | ".join(f"{x} Nm" for x in lv) + " |",
+             "|" + "---|" * (3 + len(lv))]
+    for key in BLIND:
+        for kind in KINDS:
+            for r in results:
+                if (r["condition"], r["observer"]) == (key, OBS_NAMES[kind]) and r["setting"] in ("frozen", "pooled"):
+                    cells = [r["jams_by_level"][x] for x in lv]
+                    lines.append(f"| {rb.BY_KEY[key].label} | {r['observer']} | "
+                                 f"{'nominal' if r['setting'] == 'frozen' else 'fix 1'} | "
+                                 + " | ".join(f"{ms(c['median_ms'])}, {ms(c['p95_ms'])}" if c["detected"] else "none caught"
+                                              for c in cells) + " |")
     return lines
 
 
@@ -184,12 +202,16 @@ def write_report(results, proto, path):
         f"Each row has {proto.n_normal} runs of normal cutting ({proto.n_normal * proto.normal_s:.0f} s) and "
         f"{proto.n_eval} jams per severity that no tuning step has seen. The columns 2 Nm to 6 Nm count the jams "
         f"caught at that final load torque, out of {proto.n_eval}. \"Late\" is more than {rb.LATE_MS:.0f} ms after the "
-        "load starts to rise. \"Overload\" marks false alarms where the load at that moment was more "
-        "than the real motor can hold, so the rotor really was slowing down for good. Except in the rows \"speed "
+        "load starts to rise. The load in brackets after a false alarm is the level of the cut that caused it. "
+        f"At rated speed the cold motor can hold {rb.available_torque(rb.BY_KEY['nominal']):.2f} Nm and the hot one "
+        f"{rb.available_torque(rb.BY_KEY['hot']):.2f} Nm. Except in the rows \"speed "
         "gains adapted\", the software still assumes the cold motor, the bare rotor and no dead time.", "",
         "## Frozen: the setting tuned on the nominal motor", "", settings_line(results, "frozen"), "",
         *table(results, "frozen", every), "",
         "## Retuned: the same tuning method, repeated in each condition", "",
+        "The tuning step counts every detection before the rotor is down to 20 % of rated speed, also the late "
+        "ones, and only has windows up to 8 ms to choose from. With a heavy chain it therefore sometimes picks a short "
+        "window that catches 2 Nm jams late.", "",
         *table(results, "retuned", every), "",
         "## Fix 1: one setting for all conditions, windows up to 16 ms", "",
         "The threshold is 1.1 times the largest deceleration on set A over all conditions "
@@ -198,7 +220,10 @@ def write_report(results, proto, path):
         settings_line(results, "pooled"), "", *table(results, "pooled", BLIND), "",
         "## Fix 2: deceleration only counts while the current reference is at its limit", "",
         "Tuned over all conditions like fix 1. The current reference has to be at 60 A during the whole window.", "",
-        settings_line(results, "limit"), "", *table(results, "limit", BLIND), ""]
+        settings_line(results, "limit"), "", *table(results, "limit", BLIND), "",
+        "## Latency by severity", "",
+        "Median and 95th percentile in ms over the jams that were caught, late ones included.", "",
+        *latency_table(results), ""]
     path.write_text("\n".join(lines))
 
 
